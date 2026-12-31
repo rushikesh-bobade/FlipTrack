@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 
-export async function action({ request }: ActionFunctionArgs) { {
+export async function action({ request }: ActionFunctionArgs) {
   try {
     const { messages } = await request.json();
 
