@@ -1,22 +1,58 @@
 name: Auto Label PRs
 
 on:
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   label-pr:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
+      issues: write
     steps:
-      - name: Add ECSoC26 Label
-        uses: actions/github-script@v7
+      - name: Label open PRs safely
+        uses: actions/github-script@v9
         with:
           script: |
-            github.rest.issues.addLabels({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              labels: ['ECSoC26']
-            })
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+
+            for (const pr of openPrs) {
+              const author = pr.user?.login || '';
+              const existing = new Set((pr.labels || []).map(l => l.name));
+
+              if (author === 'dependabot[bot]') {
+                if (!existing.has('dependencies')) {
+                  await github.rest.issues.addLabels({
+                    issue_number: pr.number,
+                    owner,
+                    repo,
+                    labels: ['dependencies'],
+                  });
+                }
+                continue;
+              }
+
+              if (author === owner || pr.user?.type === 'Bot' || author.includes('[bot]')) {
+                continue;
+              }
+
+              if (!existing.has('ECSoC26')) {
+                await github.rest.issues.addLabels({
+                  issue_number: pr.number,
+                  owner,
+                  repo,
+                  labels: ['ECSoC26'],
+                });
+              }
+            }
