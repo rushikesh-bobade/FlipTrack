@@ -14,7 +14,7 @@ export default [
 route("/api/chat", "routes/api.chat.ts"),
   route("/terms", "routes/terms-of-service.tsx"),
   route("/settings", "routes/settings-public.tsx"),
-  route("/settings/billing", "routes/billing-management.tsx"),
+  route("/settings/billing", "routes/billing-management.tsx", { id: "public-settings-billing" }),
 
   ...prefix("/app", [
     layout("routes/app-layout.tsx", [
