@@ -4,92 +4,92 @@ on:
   issue_comment:
     types: [created]
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   auto-respond:
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.issue.state == 'open' &&
+      github.event.comment.user.type != 'Bot' &&
+      github.event.comment.user.login != github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       issues: write
     steps:
       - name: Respond to assignment requests
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const comment = context.payload.comment;
             const issue = context.payload.issue;
-            const repoOwner = context.repo.owner;
-            const commenter = comment.user.login;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const commenter = comment.user?.login;
 
-            // 1. Ignore comments on Pull Requests
-            if (issue.pull_request) {
-              console.log('Comment is on a PR, skipping.');
+            if (!commenter || issue.pull_request || issue.state !== 'open') {
+              console.log('Skipping ineligible comment.');
               return;
             }
 
-            // 2. Ignore comments from Bots
-            if (comment.user.type === 'Bot') {
-              console.log('Comment is from a Bot, skipping.');
-              return;
-            }
-
-            // 3. Ignore comments from the repository owner/maintainer
-            if (commenter === repoOwner) {
-              console.log('Comment is from the maintainer, skipping.');
-              return;
-            }
-
-            // 4. Check for keywords
-            const bodyLower = comment.body.toLowerCase();
+            const bodyLower = (comment.body || '').toLowerCase();
             const keywords = ['assign', 'work on this', 'can i take', 'gssoc', 'ecsoc'];
-            const hasKeyword = keywords.some(keyword => bodyLower.includes(keyword));
-
-            if (!hasKeyword) {
-              console.log('No assignment keywords found, skipping.');
+            if (!keywords.some(keyword => bodyLower.includes(keyword))) {
+              console.log('No assignment keywords found. Skipping.');
               return;
             }
 
-            // 5. Check if the bot has already replied to this issue
-            const comments = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+            // Paginate comments so deduplication still works on long threads
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
               issue_number: issue.number,
+              per_page: 100,
             });
 
-            // Look for a comment from github-actions[bot] that contains our signature message
-            const botSignature = 'Thank you for your interest in contributing';
-            const hasReplied = comments.data.some(c => 
-              c.user.login === 'github-actions[bot]' && c.body.includes(botSignature)
-            );
+            const marker = '<!-- fliptrack-auto-responder -->';
+            const legacySignatures = [
+              'Thank you for your interest in contributing',
+              'one active issue at a time',
+            ];
+            const hasReplied = comments.some(c => {
+              if (c.user?.login !== 'github-actions[bot]' || typeof c.body !== 'string') {
+                return false;
+              }
+              return c.body.includes(marker) || legacySignatures.some(sig => c.body.includes(sig));
+            });
 
             if (hasReplied) {
-              console.log('Bot has already replied to this issue, skipping to prevent spam.');
+              console.log('Bot has already replied to this issue. Skipping to prevent spam.');
               return;
             }
 
-            // 6. Check if the user already has open assigned issues/PRs
-            const assignedItemsResponse = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+            // Check only open issues (not PRs) assigned to the commenter
+            const assignedItems = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
               assignee: commenter,
-              state: 'open'
+              state: 'open',
+              per_page: 100,
             });
 
-            // Filter out the current issue they are commenting on (just in case)
-            const activeAssignments = assignedItemsResponse.data.filter(item => item.number !== issue.number);
-            const hasOpenAssignments = activeAssignments.length > 0;
+            const activeAssignments = assignedItems.filter(
+              item => !item.pull_request && item.number !== issue.number
+            );
 
             let replyBody = '';
-
-            if (hasOpenAssignments) {
+            if (activeAssignments.length > 0) {
               const assignedItem = activeAssignments[0];
-              replyBody = `Hi @${commenter}! 👋\n\nWe love the enthusiasm! However, to keep things fair and manageable, our policy is that contributors may only take on **one active issue at a time**.\n\nIt looks like you currently have unfinished work ([#${assignedItem.number}](${assignedItem.html_url})). Please focus on completing that one first!\n\nOnce your current work is merged, if this issue is still open, you are more than welcome to claim it. Happy coding! 🚀`;
+              replyBody = `${marker}\nHi @${commenter}!\n\nWe love the enthusiasm. To keep things fair and manageable, our policy is that contributors may only take on **one active issue at a time**.\n\nIt looks like you currently have an open assigned issue ([#${assignedItem.number}](${assignedItem.html_url})). Please focus on completing that one first.\n\nOnce your current work is merged, if this issue is still open, you are welcome to claim it.`;
             } else {
-              replyBody = `Hi @${commenter}! 👋\n\n${botSignature} to this repository! Please wait until a maintainer officially assigns you to this issue before opening a Pull Request. \n\nWhile you wait, please consider starring ⭐ this repository to show your support! We review requests regularly and will assign it as soon as possible if it's available. Happy coding! 🚀`;
+              replyBody = `${marker}\nHi @${commenter}!\n\nThank you for your interest in contributing to this repository. Please wait until a maintainer officially assigns you to this issue before opening a Pull Request.\n\nWe review requests regularly and will assign it as soon as possible if it is available.`;
             }
 
             await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               issue_number: issue.number,
-              body: replyBody
+              body: replyBody,
             });
             console.log('Successfully posted auto-response.');

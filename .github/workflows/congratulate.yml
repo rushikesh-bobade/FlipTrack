@@ -1,35 +1,78 @@
 name: Congratulate Contributor
 
 on:
-  pull_request_target:
-    types:
-      - closed
+  push:
+    branches:
+      - main
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
+  contents: read
   pull-requests: write
   issues: write
 
 jobs:
   congratulate:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
-      - name: Comment on merged PR
-        uses: actions/github-script@v7
+      - name: Comment on merged PRs
+        uses: actions/github-script@v9
         with:
           script: |
-            const prAuthor = context.payload.pull_request.user.login;
-            
-            // Don't congratulate the repository owner/bot
-            if (prAuthor === context.repo.owner || prAuthor.includes('[bot]')) {
-              return;
-            }
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const marker = '<!-- fliptrack-merge-congrats -->';
 
-            const body = `🎉 **Congratulations @${prAuthor}!** 🎉\n\nYour Pull Request has been successfully merged! Thank you so much for your hard work and contribution to FlipTrack. We really appreciate it! 🚀`;
-            
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number,
-              body: body
-            });
+            const commitShas = [...new Set([
+              context.sha,
+              ...(context.payload.commits || []).map(c => c.id),
+            ].filter(Boolean))].slice(0, 20);
+
+            const seenPrs = new Set();
+
+            for (const sha of commitShas) {
+              const associated = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner,
+                repo,
+                commit_sha: sha,
+              });
+
+              for (const pr of associated.data) {
+                if (!pr.merged_at || pr.base?.ref !== 'main' || seenPrs.has(pr.number)) {
+                  continue;
+                }
+                seenPrs.add(pr.number);
+
+                const prAuthor = pr.user?.login;
+                if (!prAuthor || prAuthor === owner || pr.user?.type === 'Bot' || prAuthor.includes('[bot]')) {
+                  continue;
+                }
+
+                const comments = await github.paginate(github.rest.issues.listComments, {
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  per_page: 100,
+                });
+
+                const alreadyPosted = comments.some(
+                  c => c.user?.login === 'github-actions[bot]' &&
+                    typeof c.body === 'string' &&
+                    (c.body.includes(marker) || c.body.includes('Your Pull Request has been successfully merged!'))
+                );
+                if (alreadyPosted) {
+                  continue;
+                }
+
+                const body = `${marker}\n**Congratulations @${prAuthor}!**\n\nYour Pull Request has been successfully merged into \`main\`. Thank you for your contribution to FlipTrack!`;
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  body,
+                });
+                console.log(`Posted merge congratulations on PR #${pr.number}.`);
+              }
+            }
